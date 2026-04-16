@@ -1,0 +1,414 @@
+import tkinter as tk
+from tkinter import messagebox
+import serial
+import serial.tools.list_ports
+import threading
+import time
+
+ser = None
+last_typing_time = 0
+pot_mode = False
+
+# -----------------------------
+# تحديث البورتات
+# -----------------------------
+def refresh_ports():
+    ports = [port.device for port in serial.tools.list_ports.comports()]
+    port_menu["menu"].delete(0, "end")
+
+    if not ports:
+        selected_port.set("No Ports Found")
+        return
+
+    for port in ports:
+        port_menu["menu"].add_command(
+            label=port,
+            command=lambda value=port: selected_port.set(value)
+        )
+
+    selected_port.set(ports[0])
+
+# -----------------------------
+# الاتصال
+# -----------------------------
+def connect_serial():
+    global ser
+
+    port = selected_port.get()
+
+    try:
+        ser = serial.Serial(port, 115200, timeout=0.1)
+
+        ser.reset_input_buffer()
+        ser.reset_output_buffer()
+
+        status_label.config(
+            text=f"Connected to {port}",
+            fg="green"
+        )
+
+    except Exception as e:
+        messagebox.showerror(
+            "Connection Error",
+            f"Failed to connect:\n{e}"
+        )
+
+        status_label.config(
+            text="Disconnected",
+            fg="red"
+        )
+
+def connect():
+    global ser
+
+    if ser and ser.is_open:
+        status_label.config(
+            text="Already Connected",
+            fg="green"
+        )
+        return
+
+    status_label.config(
+        text="Connecting...",
+        fg="orange"
+    )
+
+    threading.Thread(
+        target=connect_serial,
+        daemon=True
+    ).start()
+
+# -----------------------------
+# Pot Mode Toggle
+# -----------------------------
+def toggle_pot_mode():
+    global pot_mode
+
+    pot_mode = not pot_mode
+
+    if pot_mode:
+        pot_button.config(
+            text="Pot Mode: ON",
+            bg="green"
+        )
+    else:
+        pot_button.config(
+            text="Pot Mode: OFF",
+            bg="gray"
+        )
+
+# -----------------------------
+# المستخدم بيكتب
+# -----------------------------
+def user_typing(event):
+    global last_typing_time
+    last_typing_time = time.time()
+
+# -----------------------------
+# إرسال البيانات
+# -----------------------------
+def send_data():
+    global ser
+
+    if not ser or not ser.is_open:
+        messagebox.showwarning(
+            "Not Connected",
+            "Please connect first."
+        )
+        return
+
+    x1 = entry1.get().strip()
+    x2 = entry2.get().strip()
+
+    if x1 == "":
+        x1 = "0"
+
+    if x2 == "":
+        x2 = "0"
+
+    try:
+        float(x1)
+        float(x2)
+
+    except ValueError:
+        messagebox.showwarning(
+            "Invalid Input",
+            "Please enter valid numeric values."
+        )
+        return
+
+    try:
+        data = f"{x1},{x2}\n"
+        ser.write(data.encode())
+
+    except Exception as e:
+        messagebox.showerror(
+            "Send Error",
+            f"Failed to send:\n{e}"
+        )
+
+# -----------------------------
+# تحديث Pot
+# -----------------------------
+def update_focused_entry(value):
+    global last_typing_time, pot_mode
+
+    # Pot Mode لازم يبقى شغال
+    if not pot_mode:
+        return
+
+    # تجاهل لو المستخدم لسه بيكتب
+    if time.time() - last_typing_time < 1:
+        return
+
+    focused = root.focus_get()
+
+    if focused == entry1:
+        entry1.delete(0, tk.END)
+        entry1.insert(0, value)
+
+    elif focused == entry2:
+        entry2.delete(0, tk.END)
+        entry2.insert(0, value)
+
+# -----------------------------
+# قراءة ESP32
+# -----------------------------
+def read_data():
+    global ser
+
+    try:
+        if ser and ser.is_open and ser.in_waiting > 0:
+
+            data = ser.readline().decode(
+                errors="ignore"
+            ).strip()
+
+            if not data:
+                root.after(100, read_data)
+                return
+
+            # -------------------------
+            # Pot
+            # -------------------------
+            if data.startswith("POT:"):
+
+                pot_value = data.replace(
+                    "POT:",
+                    ""
+                )
+
+                update_focused_entry(
+                    pot_value
+                )
+
+            # -------------------------
+            # Result
+            # -------------------------
+            elif data.startswith("RES:"):
+
+                result_data = data.replace(
+                    "RES:",
+                    ""
+                )
+
+                parts = result_data.split(",")
+
+                if len(parts) == 2:
+
+                    y_value = parts[0]
+                    result = parts[1]
+
+                    y_label.config(
+                        text=f"Y = {y_value}"
+                    )
+
+                    if result == "1":
+
+                        result_label.config(
+                            text="Class: 1 ",
+                            fg="#60a5fa"
+                        )
+
+                    elif result == "0":
+
+                        result_label.config(
+                            text="Class: 0 ",
+                            fg="red"
+                        )
+
+    except:
+        pass
+
+    root.after(100, read_data)
+
+# -----------------------------
+# غلق البرنامج
+# -----------------------------
+def on_closing():
+    global ser
+
+    try:
+        if ser and ser.is_open:
+            ser.close()
+    except:
+        pass
+
+    root.destroy()
+
+# -----------------------------
+# GUI
+# -----------------------------
+root = tk.Tk()
+root.title("ML Hybrid Control")
+root.geometry("450x600")
+root.configure(bg="#f5f5f5")
+
+# Title
+tk.Label(
+    root,
+    text="Machine Learning Hybrid System",
+    font=("Arial", 16, "bold"),
+    bg="#f5f5f5"
+).pack(pady=10)
+
+# Equation
+tk.Label(
+    root,
+    text="Equation: y = 2x1 + 3x2 - 5",
+    font=("Arial", 12),
+    bg="#f5f5f5"
+).pack(pady=5)
+
+# Pot Note
+tk.Label(
+    root,
+    text="Pot controls selected field when enabled",
+    font=("Arial", 10),
+    fg="blue",
+    bg="#f5f5f5"
+).pack(pady=5)
+
+# COM
+tk.Label(
+    root,
+    text="Select COM Port",
+    bg="#f5f5f5"
+).pack()
+
+selected_port = tk.StringVar()
+
+port_menu = tk.OptionMenu(
+    root,
+    selected_port,
+    ""
+)
+port_menu.pack(pady=5)
+
+tk.Button(
+    root,
+    text="Refresh Ports",
+    command=refresh_ports,
+    width=15
+).pack(pady=3)
+
+tk.Button(
+    root,
+    text="Connect",
+    command=connect,
+    width=15,
+    bg="#4CAF50",
+    fg="white"
+).pack(pady=5)
+
+# Pot Mode Button
+pot_button = tk.Button(
+    root,
+    text="Pot Mode: OFF",
+    command=toggle_pot_mode,
+    width=15,
+    bg="gray",
+    fg="white"
+)
+pot_button.pack(pady=5)
+
+# Status
+status_label = tk.Label(
+    root,
+    text="Disconnected",
+    fg="red",
+    bg="#f5f5f5",
+    font=("Arial", 10, "bold")
+)
+status_label.pack(pady=5)
+
+# X1
+tk.Label(
+    root,
+    text="X1",
+    bg="#f5f5f5"
+).pack()
+
+entry1 = tk.Entry(
+    root,
+    width=20,
+    font=("Arial", 12)
+)
+entry1.pack(pady=5)
+
+# X2
+tk.Label(
+    root,
+    text="X2",
+    bg="#f5f5f5"
+).pack()
+
+entry2 = tk.Entry(
+    root,
+    width=20,
+    font=("Arial", 12)
+)
+entry2.pack(pady=5)
+
+# Track typing
+entry1.bind("<Key>", user_typing)
+entry2.bind("<Key>", user_typing)
+
+# Send
+tk.Button(
+    root,
+    text="Send",
+    command=send_data,
+    width=15,
+    bg="#2196F3",
+    fg="white"
+).pack(pady=15)
+
+# Y
+y_label = tk.Label(
+    root,
+    text="Y = ",
+    font=("Arial", 12),
+    bg="#f5f5f5"
+)
+y_label.pack(pady=5)
+
+# Result
+result_label = tk.Label(
+    root,
+    text="Class: ",
+    font=("Arial", 14, "bold"),
+    bg="#f5f5f5"
+)
+result_label.pack(pady=10)
+
+# Start
+refresh_ports()
+read_data()
+
+root.protocol(
+    "WM_DELETE_WINDOW",
+    on_closing
+)
+
+root.mainloop()
